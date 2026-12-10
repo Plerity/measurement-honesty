@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "measurement-honesty"
+version = "0.1.0"
+description = "A write-time gate for experiment result records: refuses a measured verdict with no sample size, a record with no measurement window, or a pending record with no pre-registered expectation, plus the arithmetic for reading a zero below a sample floor."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Plerity, Inc." }]
+requires-python = ">=3.10"
+keywords = ["experiments", "validation", "sample-size", "pre-registration", "ai-agents", "data-quality"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/plerity/measurement-honesty"
+Issues = "https://github.com/plerity/measurement-honesty/issues"
+
+[project.scripts]
+measurement-honesty = "measurement_honesty.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+measurement_honesty = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
