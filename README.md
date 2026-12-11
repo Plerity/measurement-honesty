@@ -32,8 +32,8 @@ pip install git+https://github.com/plerity/measurement-honesty
 pip install .
 ```
 
-The GitHub workflow in this repository runs the tests on Python 3.10, 3.11 and
-3.12 (see "Limits" for the versions the tests have been run on so far).
+The GitHub workflow in this repository runs the tests on Python 3.10 to 3.14
+(see "Limits" for the versions the tests have been run on so far).
 
 ## A walk-through
 
@@ -59,7 +59,8 @@ $ echo $?
 The violation lines go to standard output; the last line (the summary) goes to
 standard error. Record numbers start at 1. The exit status is 0 when every
 record is clean, 1 when at least one record breaks a gate, and 2 when the file
-cannot be read or an input value is invalid (including a file the JSON parser
+cannot be read or holds no record at all (an empty file, or `[]`) or an input
+value is invalid (including a file the JSON parser
 cannot handle, such as an integer of more than 4,300 digits or nesting deeper
 than Python allows) or the output cannot be written. Each of those ends with
 one `measurement-honesty: ...` line on standard error (none for a closed output
@@ -67,9 +68,11 @@ pipe, which ends quietly) and never a traceback. With standard error closed
 (`2>&-`), the summary and those messages go to standard output instead; the
 exit statuses are unchanged.
 **These statuses hold whenever at least one of standard output and standard
-error can be written. When neither can be written there is nowhere to report
-anything, and the exit status is whatever the interpreter gives (it may be
-120).**
+error can be written and the interpreter can start (a directory inherited as
+standard output or standard error stops the interpreter itself, with status 1,
+before this program runs). When neither can be written there is nowhere to
+report anything, and the exit status is whatever the interpreter gives (it may
+be 120).**
 
 With one stream unusable, the status is 2 only when the work needed that stream;
 otherwise it is the documented status for the work done:
@@ -96,10 +99,24 @@ the status is 0 on 3.11 to 3.14 and 2 on 3.10.
 
 A line is a record: JSON Lines files are split on the line feed only (an
 unescaped U+2028, U+2029 or U+0085 inside a string is read as part of the
-string), and a trailing carriage return is ignored. Characters the terminal's
-encoding cannot show are printed as backslash escapes.
+string), and a trailing carriage return is ignored. A blank line (empty, or
+holding only white space) is skipped without a word and is not a record, so
+the record numbers count records, while a JSON error names the physical line
+of the file (`line 5`), blank lines included; the two can differ. Characters
+the terminal's encoding cannot show are printed as backslash escapes.
 
-The second command answers "could I have expected to see anything yet?":
+`main()` is the console script's entry point and is meant to be the last thing
+a process does. It changes the process it runs in: once the arguments are
+parsed it sets `errors="backslashreplace"` on `sys.stdout` and `sys.stderr`, and
+after an output failure it points the process's file descriptors 1 and 2 at
+`/dev/null` (so the interpreter's own flush at exit stays quiet and the status
+stays 2). Call it from your own code only if that is acceptable, or run the
+command in a subprocess.
+
+The second command answers "could I have expected to see anything yet?". N,
+RATE and `--alpha` are read as plain ASCII numbers: `1_000` and digits from
+other scripts are refused, and so is a RATE so small that it rounds to 0
+(`1e-400`; write `0` for zero).
 
 ```console
 $ measurement-honesty expected 16 0.01
@@ -158,7 +175,7 @@ here for reading.)
 
 ## The gates
 
-`check_record(record, policy=None)` returns a list of `Violation` objects, each
+`check_record(record, *, policy=None)` returns a list of `Violation` objects, each
 with a stable `code`, a short `name`, the `field` it is about and a `message`
 that says what is missing and why it matters. `validate_record` raises
 `MeasurementHonestyError` (a subclass of `ValueError`) instead; its `violations`
@@ -194,7 +211,8 @@ invisible characters (for example the other Hangul fillers) are not recognised.
 Violation messages quote an offending value in at most 80 characters.
 
 `check_record` and `validate_record` raise `TypeError` when given something that
-is not a mapping.
+is not a mapping. `policy` is keyword-only in both: `check_record(record, Policy())`
+is a `TypeError`.
 
 ## Policy
 
@@ -222,7 +240,9 @@ or other outside party's published figure, or a fact read from a named URL on a
 known date. `pending-measurement` marks a record that holds no figure yet.
 `Policy(...)` raises `ValueError` if its sets contradict each other (a measured
 status that is not a status, a status that is both measured and awaiting, and so
-on).
+on) or if a name in `disallowed_evidence_metrics` is empty once normalised (for
+example `"___"`), and `TypeError` if one of its collections is a bare string or
+holds something that is not a string.
 
 Example: a team that does not accept email open rate as evidence. Apple
 describes its Mail Privacy Protection, introduced with iOS 15 in 2021, as
@@ -244,11 +264,13 @@ enforces the list you give it.
 
 ## The sample floor
 
-```python
+```text
 expected_count(n, rate)                      # n * rate
-zero_is_informative(n, rate, alpha=0.05)     # (1 - rate) ** n < alpha
-floor_verdict(n, observed, rate, min_expected=3.0)
+zero_is_informative(n, rate, *, alpha=0.05)  # (1 - rate) ** n < alpha
+floor_verdict(n, observed, rate, *, min_expected=3.0)
 ```
+
+(`alpha` and `min_expected` are keyword-only, as is `policy` in `parse_citation`.)
 
 The model: `n` independent trials, each succeeding with probability `rate` (a
 benchmark conversion rate you chose). The number of successes `X` is then
@@ -256,7 +278,9 @@ binomial. The expected count is `n * rate`, and all probabilities here are exact
 binomial probabilities, for any rate from 0 to 1. The chance of seeing none is
 `P(0) = (1 - rate)^n`. A zero is evidence against the benchmark only when `P(0)`
 is below `alpha`; otherwise it is the ordinary outcome. (With `rate = 1` and
-`n >= 1` a zero is impossible, so it is informative.)
+`n >= 1` a zero is impossible, so it is informative.) The comparison is strict
+and made in floating point, so when `P(0)` equals `alpha` to within one unit in
+the last place the answer can go either way.
 
 `floor_verdict` returns a frozen `FloorVerdict`:
 
@@ -333,7 +357,7 @@ is reported as `0.0` (floating-point underflow).
 
 ## Citations
 
-```python
+```text
 parse_citation("<claim> — <source> (<YYYY-MM-DD>), <tier>")   # Citation or None
 ```
 
@@ -380,14 +404,17 @@ date in the future parses.
 * **One policy per run on the command line.** `check` uses the default policy; to
   use another, call the library.
 * **The command line reads the whole file into memory.** An independent reader
-  measured a peak of about 8.5 times the file size (a 61 MB file of 400,000
-  records peaked at 521 MB).
-* **Python versions.** The test suite passed on Python 3.10.19,
+  measured a peak of about 8.5 times the file size for ordinary records (a 61 MB
+  file of 400,000 records peaked at 521 MB). It is more for very small records
+  with many violations, because every violation line is held until the end: up
+  to about 15 times for 90-byte records with three violations each, and about
+  350 times for 300,000 records of `{}` (a 0.9 MB file).
+* **Python versions.** The test suite of 0.1.0 passed on Python 3.10.19,
   3.11.14, 3.12.3, 3.13.11 and 3.14.4 (run on all five, with the package
-  imported from `src/`). Independent readers ran earlier versions of the suite
-  on these versions too, and the suite passed from an unpacked source
-  distribution. Windows, macOS and PyPy have not been tried. The GitHub
-  workflow runs 3.10, 3.11 and 3.12; it has not run yet.
+  imported from `src/`); independent readers ran it from an unpacked source
+  distribution too. Windows, macOS and PyPy have not been tried. The GitHub
+  workflow lists 3.10 to 3.14; the figures above come from the runs described
+  here, not from it.
 
 ## Related work
 
@@ -445,9 +472,14 @@ pip install -e '.[test]'
 python -m pytest tests/
 ```
 
-No mock library is used. No test states a limit in seconds: the timing tests
-compare with a calibration measured in the same run, or one timing with another.
-Tests that redirect to `/dev/full` are skipped on a system without that device.
+Building from the source distribution needs setuptools 77 or newer (the licence
+fields use the form PEP 639 defines); `pip` and `python -m build` fetch it for
+an isolated build, but a build against an older system setuptools fails.
+
+No mock library is used. No test asserts a speed in seconds: the timing tests
+compare with a calibration measured in the same run, or one timing with another
+(a few subprocess tests pass a 60-second timeout, only so that a hung child
+fails the test instead of stalling it). Tests that redirect to `/dev/full` are skipped on a system without that device.
 The command-line tests call `main()` directly and also
 run `python -m measurement_honesty` as a subprocess; one test imports the package
 in a fresh interpreter and checks that no module outside the standard library

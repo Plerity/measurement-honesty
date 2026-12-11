@@ -26,6 +26,10 @@ GOOD = {
 }
 BAD = {"status": "measured", "confidence_tier": "internal-measured", "measurement_window": "2026-10"}
 
+# The interpreter's limit on the digits of an integer read from text (0 means none; older 3.10 has no limit).
+DIGIT_LIMIT = getattr(sys, "get_int_max_str_digits", lambda: 4300)()
+needs_digit_limit = pytest.mark.skipif(DIGIT_LIMIT == 0, reason="the interpreter has no limit on integer digits")
+
 
 def run(capsys, *argv):
     code = main(list(argv))
@@ -78,7 +82,20 @@ def test_bom_is_tolerated(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "content",
-    ["", "   \n", "{not json}\n", "[1, 2", '{"a": 1}\n{oops\n', "[1, 2]", '"just a string"\n', "[[]]", "42\n"],
+    [
+        "",
+        "   \n",
+        "[]",
+        " [ ] \n",
+        "[\n]\n",
+        "{not json}\n",
+        "[1, 2",
+        '{"a": 1}\n{oops\n',
+        "[1, 2]",
+        '"just a string"\n',
+        "[[]]",
+        "42\n",
+    ],
 )
 def test_unreadable_or_non_object_input_exits_two(tmp_path, capsys, content):
     path = tmp_path / "bad.jsonl"
@@ -101,10 +118,35 @@ def test_directory_and_non_utf8_exit_two(tmp_path, capsys):
     assert run(capsys, "check", str(path))[0] == 2
 
 
+def test_an_empty_array_says_it_holds_no_records(tmp_path, capsys):
+    path = tmp_path / "none.json"
+    path.write_text("[]", encoding="utf-8")
+    code, out, err = run(capsys, "check", str(path))
+    assert (code, out) == (2, "")
+    assert "holds no records" in err and err.count("\n") == 1
+
+
 def test_bad_json_line_number_is_reported(tmp_path, capsys):
     path = tmp_path / "r.jsonl"
     path.write_text(json.dumps(GOOD) + "\n{oops\n", encoding="utf-8")
     assert "line 2" in run(capsys, "check", str(path))[2]
+
+
+def test_blank_lines_are_skipped_and_are_not_records(tmp_path, capsys):
+    # Empty, spaces only, and a no-break space only: none is a record, so the bad record is number 2.
+    path = tmp_path / "r.jsonl"
+    path.write_text(json.dumps(GOOD) + "\n\n   \n" + chr(0xA0) + "\n" + json.dumps(BAD) + "\n", encoding="utf-8")
+    code, out, err = run(capsys, "check", str(path))
+    assert code == 1
+    assert [line.split(":")[0] for line in out.splitlines()] == ["record 2"] * 3
+    assert "2 record(s) checked, 3 violation(s) in 1 record(s)" in err
+
+
+def test_a_json_error_names_the_physical_line_blank_lines_included(tmp_path, capsys):
+    path = tmp_path / "r.jsonl"
+    path.write_text(json.dumps(GOOD) + "\n\n\n{oops\n", encoding="utf-8")
+    err = run(capsys, "check", str(path))[2]
+    assert "line 4" in err and "line 2" not in err
 
 
 def test_check_does_not_write_anything(tmp_path, capsys):
@@ -201,8 +243,12 @@ def test_expected_accepts_an_n_beyond_float_range_or_reports_it(capsys):
 def test_expected_names_the_argument_that_is_wrong(capsys):
     assert "N must be" in run(capsys, "expected", "1e3", "0.1")[2]
     assert "RATE must be" in run(capsys, "expected", "10", "50%")[2]
-    code, _, err = run(capsys, "expected", "9" * 5001, "0.1")
-    assert code == 2 and err.count("\n") == 1 and "N has 5001 characters" in err
+
+
+@needs_digit_limit
+def test_expected_says_when_n_has_more_digits_than_python_reads(capsys):
+    code, _, err = run(capsys, "expected", "9" * (DIGIT_LIMIT + 1), "0.1")
+    assert code == 2 and err.count("\n") == 1 and f"N has {DIGIT_LIMIT + 1} characters" in err
 
 
 def test_long_bad_arguments_are_shortened_in_the_message(capsys):
@@ -210,9 +256,40 @@ def test_long_bad_arguments_are_shortened_in_the_message(capsys):
     assert len(err) < 200 and "..." in err
 
 
+@pytest.mark.parametrize(
+    "length, shown", [(39, "x" * 39), (40, "x" * 40), (41, "x" * 37 + "..."), (500, "x" * 37 + "...")]
+)
+def test_a_bad_argument_is_quoted_whole_up_to_40_characters_and_cut_to_40_beyond(capsys, length, shown):
+    # Exactly 40 characters are kept; 41 or more are cut to 37 plus "...", 40 characters in all.
+    err = run(capsys, "expected", "x" * length, "0.1")[2]
+    assert err == f"measurement-honesty: N must be a non-negative whole number, got '{shown}'\n"
+    err = run(capsys, "expected", "10", "x" * length)[2]
+    assert err == f"measurement-honesty: RATE must be a number between 0 and 1, got '{shown}'\n"
+
+
 def test_argument_abbreviations_are_not_accepted(capsys):
     with pytest.raises(SystemExit) as info:
         main(["expected", "10", "0.1", "--alph", "0.1"])
+    assert info.value.code == 2
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--vers"],
+        ["--versio"],
+        ["check", "--hel"],
+        ["check", "--he", "x"],
+        ["expected", "--hel"],
+        ["expected", "1", "0.1", "--alp", "0.5"],
+    ],
+)
+def test_no_parser_accepts_an_abbreviated_option(capsys, argv):
+    # allow_abbrev=False on the top-level parser and on both sub-commands: an abbreviation of --version,
+    # --help or --alpha is an error (status 2), not the option.
+    with pytest.raises(SystemExit) as info:
+        main(argv)
     assert info.value.code == 2
     capsys.readouterr()
 
@@ -238,6 +315,67 @@ def test_expected_bad_input_exits_two(capsys, args):
     assert err.startswith("measurement-honesty: ")
 
 
+@pytest.mark.parametrize(
+    "n_text, rate_text",
+    [
+        ("1_000", "0.01"),
+        ("1_0", "0.5"),
+        ("10", "0_1"),
+        ("10", "1_0e-1"),
+        ("٣", "0.1"),  # Arabic-Indic digit three
+        ("10", "٠.١"),  # Arabic-Indic 0.1
+        ("１０", "0.1"),  # full-width 10
+        ("10", "０.１"),  # full-width 0.1
+    ],
+)
+def test_expected_refuses_underscores_and_non_ascii_digits(capsys, n_text, rate_text):
+    code, out, err = run(capsys, "expected", n_text, rate_text)
+    assert code == 2 and out == ""
+    assert err.startswith("measurement-honesty: ") and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("alpha", ["0_5", "٠.٥", "０.５"])
+def test_expected_refuses_underscores_and_non_ascii_digits_in_alpha(capsys, alpha):
+    with pytest.raises(SystemExit) as info:
+        main(["expected", "10", "0.1", "--alpha", alpha])
+    assert info.value.code == 2
+    assert "invalid float value" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rate_text", ["1e-400", "1e-999999", "0.0000001e-400", "9.9e-500"])
+def test_expected_refuses_a_rate_that_rounds_to_zero(capsys, rate_text):
+    code, out, err = run(capsys, "expected", "10", rate_text)
+    assert code == 2 and out == ""
+    assert "too small" in err and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("rate_text", ["-1e-400", "-1e-999999", "-0.0000001e-400", " -9.9e-500"])
+def test_expected_calls_a_negative_rate_that_rounds_to_zero_negative(capsys, rate_text):
+    # "--" so that argparse on every Python takes the text as RATE and not as an option.
+    code, out, err = run(capsys, "expected", "--", "10", rate_text)
+    assert code == 2 and out == ""
+    assert "negative" in err and "too small" not in err and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("rate_text", ["0", "0.0", "-0", "0e-400", "0.000e5", "5e-324", "1e-320"])
+def test_expected_accepts_a_zero_or_the_smallest_floats(capsys, rate_text):
+    assert run(capsys, "expected", "10", rate_text)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "alpha, shown",
+    [
+        ("0.9999999999999999", "0.9999999999999999"),
+        ("0.05", "0.05"),
+        ("1e-05", "1e-05"),
+        ("0.123456789012", "0.123456789012"),
+    ],
+)
+def test_alpha_is_echoed_with_every_digit_it_was_given(capsys, alpha, shown):
+    out = run(capsys, "expected", "10", "0.1", "--alpha", alpha)[1]
+    assert f"zero is informative at alpha={shown}: " in out
+
+
 # -- usage -----------------------------------------------------------------------
 
 
@@ -253,7 +391,9 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as info:
         main(["--version"])
     assert info.value.code == 0
-    assert capsys.readouterr().out.strip() == f"measurement-honesty {measurement_honesty.__version__}"
+    # argparse wraps to the terminal width ($COLUMNS), which can split the name at its hyphen: ignore white space.
+    printed = "".join(capsys.readouterr().out.split())
+    assert printed == f"measurement-honesty{measurement_honesty.__version__}"
 
 
 def test_help_exits_zero(capsys):
@@ -271,7 +411,22 @@ def _env() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = package_parent
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Python 3.14's argparse colours its usage text when FORCE_COLOR or PYTHON_COLORS asks for it;
+    # the tests read that text, so they run the child without colour.
+    for name in ("FORCE_COLOR", "CLICOLOR_FORCE"):
+        env.pop(name, None)
+    env["PYTHON_COLORS"] = "0"
+    env["NO_COLOR"] = "1"
     return env
+
+
+def _wait_status(proc: subprocess.Popen) -> int:
+    """Wait for ``proc``; 60 s is a hang guard, not a speed limit (a hung child is killed and fails the test)."""
+    try:
+        return proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
 
 
 def _jsonl_bytes(*records: dict) -> bytes:
@@ -311,8 +466,10 @@ def test_a_json_error_hint_says_what_shape_is_expected(tmp_path, capsys):
     assert "one JSON object per line, or a JSON array of objects" in err
 
 
+@needs_digit_limit
 def test_an_integer_with_too_many_digits_exits_two_with_one_line(tmp_path, capsys):
-    for content in ('{"sample_size": ' + "9" * 5000 + "}\n", '[{"sample_size": ' + "9" * 5000 + "}]"):
+    digits = "9" * (DIGIT_LIMIT + 1)
+    for content in ('{"sample_size": ' + digits + "}\n", '[{"sample_size": ' + digits + "}]"):
         path = tmp_path / "big.json"
         path.write_text(content, encoding="utf-8")
         code, out, err = run(capsys, "check", str(path))
@@ -362,17 +519,18 @@ def test_a_value_the_output_encoding_cannot_show_does_not_crash(tmp_path):
 def test_a_closed_output_pipe_ends_quietly_with_status_two(tmp_path):
     path = tmp_path / "big.jsonl"
     path.write_bytes(_jsonl_bytes(*([BAD] * 20_000)))
-    proc = subprocess.Popen(
+    # `with proc:` closes both pipes however the test ends (an open pipe is a ResourceWarning under -W error).
+    with subprocess.Popen(
         [sys.executable, "-m", "measurement_honesty", "check", str(path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=_env(),
-    )
-    assert proc.stdout is not None and proc.stderr is not None
-    first = proc.stdout.readline()
-    proc.stdout.close()
-    stderr = proc.stderr.read()
-    assert proc.wait(timeout=60) == 2
+    ) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        first = proc.stdout.readline()
+        proc.stdout.close()
+        stderr = proc.stderr.read()
+        assert _wait_status(proc) == 2
     assert first.startswith(b"record 1: MH004")
     assert stderr == b""
 
@@ -459,9 +617,10 @@ def test_help_and_version_to_a_closed_pipe_end_quietly_with_status_two(flag):
         )
     finally:
         os.close(write_end)
-    assert proc.stderr is not None
-    stderr = proc.stderr.read()
-    assert proc.wait(timeout=60) == 2
+    with proc:  # closes the stderr pipe however the test ends
+        assert proc.stderr is not None
+        stderr = proc.stderr.read()
+        assert _wait_status(proc) == 2
     assert stderr == b""
 
 
@@ -478,7 +637,8 @@ def test_help_and_version_with_standard_output_closed_print_on_standard_error_an
     # argparse falls back to standard error when standard output is closed (README, "Exit status").
     result = _sh(f"mh {flag} >&-; echo rc=$?")
     assert result.stdout.strip() == "rc=0"
-    assert "measurement-honesty" in result.stderr
+    # argparse wraps to $COLUMNS and can split the name at its hyphen, so ignore white space.
+    assert "measurement-honesty" in "".join(result.stderr.split())
 
 
 @needs_dev_full

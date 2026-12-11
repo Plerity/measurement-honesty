@@ -1,3 +1,4 @@
+include CHANGELOG.md
 include examples/records.jsonl
 include SECURITY.md
 include tests/conftest.py

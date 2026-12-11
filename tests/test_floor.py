@@ -462,3 +462,78 @@ def test_exact_log_gamma_accuracy_at_larger_n():
     # P(X <= n/2) = 1/2 + pmf/2 for even n, and P(X >= n/2) the same.
     assert lower == pytest.approx(0.5 + exact_pmf / 2, rel=1e-8)
     assert upper == pytest.approx(0.5 + exact_pmf / 2, rel=1e-8)
+
+
+# -- the tolerance of 1e-12 is pinned from above as well as from below -------------
+
+
+def test_a_relative_difference_of_2e_12_is_not_equal():
+    # The documented tolerance is a relative 1e-12, so a difference twice that is a real one.
+    assert floor_verdict(10**9, 1, 1.000000000002e-9, min_expected=0).comparison == "below"
+    assert floor_verdict(10**9, 1, 0.999999999998e-9, min_expected=0).comparison == "above"
+    # One count in 5e11, at a rate of 1 where the tails are immediate.
+    n = 5 * 10**11
+    assert floor_verdict(n, n - 1, 1.0, min_expected=0).comparison == "below"
+    assert floor_verdict(n, n, 1.0, min_expected=0).comparison == "equal"
+
+
+def test_a_floor_shortfall_of_2e_12_is_inconclusive():
+    rate = 3e-9 * (1 - 2e-12)
+    assert 10**9 * rate < 3.0
+    assert floor_verdict(10**9, 0, rate).inconclusive is True
+    n = 5 * 10**11
+    assert floor_verdict(n, 0, 1.0, min_expected=n + 1).inconclusive is True
+    assert floor_verdict(n, 0, 1.0, min_expected=n).inconclusive is False
+
+
+# -- far tails, the upper branch at large n, and the loops that stop at once -------------
+
+
+def exact_tail(n: int, p: float, k: int, side: str) -> float:
+    """One tail in exact rational arithmetic, summing only the terms that belong to it."""
+    prob = Fraction(p)
+    indices = range(0, k + 1) if side == "lower" else range(k, n + 1)
+    return float(sum(math.comb(n, j) * prob**j * (1 - prob) ** (n - j) for j in indices))
+
+
+@pytest.mark.parametrize("n, p, k", [(600, 0.01, 60), (400, 0.002, 30), (400, 0.5, 280), (300, 0.3, 200)])
+def test_far_upper_tails_match_exact_rational_arithmetic(n, p, k):
+    ref = exact_tail(n, p, k, "upper")
+    assert 0.0 < ref < 1e-9  # a far tail: the cut-off must not truncate it
+    assert _binomial_tails(n, p, k)[1] == pytest.approx(ref, rel=1e-9)
+
+
+@pytest.mark.parametrize("n, p, k", [(600, 0.5, 220), (500, 0.2, 40), (1500, 0.01, 0), (300, 0.7, 150)])
+def test_far_lower_tails_match_exact_rational_arithmetic(n, p, k):
+    ref = exact_tail(n, p, k, "lower")
+    assert 0.0 < ref < 1e-6
+    assert _binomial_tails(n, p, k)[0] == pytest.approx(ref, rel=1e-9)
+
+
+def test_far_upper_tails_at_large_n_against_a_high_precision_series():
+    # References: 40-digit series seeded with log-gamma, agreeing with scipy to 1e-11.
+    assert _binomial_tails(10**6, 1e-3, 1500)[1] == pytest.approx(2.78061542541e-49, rel=1e-6)
+    assert _binomial_tails(10**5, 1e-3, 300)[1] == pytest.approx(1.48930438815e-58, rel=1e-6)
+    assert _binomial_tails(3 * 10**7, 1e-3, 31_400)[1] == pytest.approx(5.14234103758e-16, rel=1e-5)
+
+
+def test_the_upper_branch_at_large_n_is_bounded_by_the_spread_not_by_n(speed_unit):
+    start = time.perf_counter()
+    lower, upper = _binomial_tails(3 * 10**7, 1e-3, 30_000 + 800)  # k above the mean, n large
+    assert time.perf_counter() - start < 100 * speed_unit
+    assert 0.0 < upper < 1e-4 and lower > 0.999
+
+
+def test_a_start_term_that_underflows_ends_the_loop_at_once_on_both_sides(speed_unit):
+    n = 10**8
+    start = time.perf_counter()
+    assert _binomial_tails(n, 0.5, 4 * 10**7) == (0.0, 1.0)  # far below the mean: the term is exactly 0.0
+    assert _binomial_tails(n, 0.5, 6 * 10**7) == (1.0, 0.0)  # far above it
+    assert time.perf_counter() - start < 100 * speed_unit
+
+
+@pytest.mark.parametrize("n, p, k", [(5, 0.8452531561278012, 5), (7, 0.9, 7), (2, 0.705, 2), (40, 0.5, 20)])
+def test_tails_stay_in_the_unit_interval(n, p, k):
+    lower, upper = _binomial_tails(n, p, k)
+    assert 0.0 <= lower <= 1.0 and 0.0 <= upper <= 1.0
+    assert lower + upper >= 1.0 - 1e-12

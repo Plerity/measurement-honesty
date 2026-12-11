@@ -97,7 +97,10 @@ class Policy:
         ValueError: when the sets contradict each other (a measured status that
             is not a status, a status that is both measured and awaiting, a
             measured tier that is not a tier, or an empty ``statuses`` or
-            ``tiers``).
+            ``tiers``), or when a name in ``disallowed_evidence_metrics`` is
+            empty once normalised (only white space, underscores and hyphens).
+        TypeError: when one of the collections is a bare string, or holds
+            something that is not a string.
     """
 
     statuses: frozenset[str] = DEFAULT_STATUSES
@@ -115,6 +118,12 @@ class Policy:
         if self.allowed_categories is not None:
             set_field(self, "allowed_categories", _as_frozenset(self.allowed_categories, "allowed_categories"))
         metrics = _as_frozenset(self.disallowed_evidence_metrics, "disallowed_evidence_metrics")
+        blank = sorted(repr(m)[:60] for m in metrics if not normalize_metric(m))
+        if blank:
+            raise ValueError(
+                "disallowed_evidence_metrics holds a name with nothing left once normalised "
+                f"(only white space, underscores and hyphens): {blank}"
+            )
         set_field(self, "disallowed_evidence_metrics", frozenset(normalize_metric(m) for m in metrics))
 
         if not self.statuses:

@@ -5,7 +5,7 @@ Standard library only. See the README for what is and is not checked.
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .citation import MAX_CITATION_LENGTH, Citation, parse_citation
 from .floor import (

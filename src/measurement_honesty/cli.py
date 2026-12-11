@@ -42,9 +42,12 @@ def _load_records(path: str) -> list[Any]:
     try:
         if stripped.startswith("["):
             try:
-                return list(json.loads(stripped))
+                array = list(json.loads(stripped))
             except json.JSONDecodeError as exc:
                 raise _InputError(f"{path!r} is not valid JSON: {exc} ({hint})") from exc
+            if not array:
+                raise _InputError(f"{path!r} holds no records: expected a JSON array or JSON lines with at least one")
+            return array
         records: list[Any] = []
         # JSON Lines separates records by "\n" only; U+2028, U+2029 and U+0085 may
         # appear unescaped inside a string, so str.splitlines() must not be used.
@@ -92,8 +95,28 @@ def _quote(text: str) -> str:
     return repr(text if len(text) <= 40 else text[:37] + "...")
 
 
+def _plain_number(text: str) -> bool:
+    """Whether ``text`` avoids the two spellings Python's number parsers accept but nobody types on purpose.
+
+    Those are ``_`` between digits (``1_000``) and digits from other scripts (Arabic-Indic, full-width).
+    """
+    return text.isascii() and "_" not in text
+
+
+def _alpha_value(text: str) -> float:
+    """``--alpha`` as a float; the same plain spellings as N and RATE."""
+    if _plain_number(text):
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError(f"invalid float value: {_quote(text)}")
+
+
 def _run_expected(n_text: str, rate_text: str, alpha: float) -> int:
     try:
+        if not _plain_number(n_text):
+            raise ValueError(f"N must be a non-negative whole number, got {_quote(n_text)}")
         try:
             n = int(n_text)
         except ValueError:
@@ -102,10 +125,18 @@ def _run_expected(n_text: str, rate_text: str, alpha: float) -> int:
                     f"N has {len(n_text.strip())} characters, more than Python reads as an integer by default"
                 ) from None
             raise ValueError(f"N must be a non-negative whole number, got {_quote(n_text)}") from None
+        if not _plain_number(rate_text):
+            raise ValueError(f"RATE must be a number between 0 and 1, got {_quote(rate_text)}")
         try:
             rate = float(rate_text) + 0.0
         except ValueError:
             raise ValueError(f"RATE must be a number between 0 and 1, got {_quote(rate_text)}") from None
+        if rate == 0.0 and any(ch in "123456789" for ch in rate_text.lower().split("e")[0]):
+            if rate_text.lstrip().startswith("-"):
+                raise ValueError(f"RATE must be between 0 and 1, got {_quote(rate_text)} (it is negative)")
+            raise ValueError(
+                f"RATE {_quote(rate_text)} is too small for a float (it rounds to 0); write 0 if you mean zero"
+            )
         expected = expected_count(n, rate)
         informative = zero_is_informative(n, rate, alpha=alpha)
     except ValueError as exc:
@@ -115,10 +146,11 @@ def _run_expected(n_text: str, rate_text: str, alpha: float) -> int:
     print(f"rate: {rate:.10g}")
     print(f"expected: {expected:.10g}")
     print(f"P(zero), (1 - rate) ** n: {_p_zero(n, rate):.4g}")
+    # repr, not a fixed number of digits: 0.9999999999999999 must not be echoed as 1.
     if informative:
-        print(f"zero is informative at alpha={alpha:g}: yes (a zero would be unusual at this rate)")
+        print(f"zero is informative at alpha={alpha!r}: yes (a zero would be unusual at this rate)")
     else:
-        print(f"zero is informative at alpha={alpha:g}: no (a zero is an ordinary outcome and convicts nothing)")
+        print(f"zero is informative at alpha={alpha!r}: no (a zero is an ordinary outcome and convicts nothing)")
     return EXIT_OK
 
 
@@ -151,7 +183,7 @@ def _build_parser() -> argparse.ArgumentParser:
     expected.add_argument("rate", metavar="RATE", help="benchmark rate between 0 and 1")
     expected.add_argument(
         "--alpha",
-        type=float,
+        type=_alpha_value,
         default=0.05,
         help="a zero is informative below this probability (default 0.05)",
     )
@@ -210,9 +242,10 @@ def main(argv: list[str] | None = None) -> int:
     their text could be written and with status 2 when it could not. With standard
     output closed, ``argparse`` prints them on standard error and they exit 0.
 
-    This function is meant for the console script: after an output failure it points the
-    process's file descriptors 1 and 2 at /dev/null, and it switches
-    ``sys.stdout`` and ``sys.stderr`` to ``errors="backslashreplace"``.
+    This function is meant for the console script and changes the process it
+    runs in: once the arguments are parsed it switches ``sys.stdout`` and
+    ``sys.stderr`` to ``errors="backslashreplace"``, and after an output failure
+    it points the process's file descriptors 1 and 2 at /dev/null.
     """
     try:
         args = _build_parser().parse_args(argv)

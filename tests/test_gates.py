@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -369,10 +371,65 @@ def test_violation_message_survives_a_value_that_cannot_be_repr_d():
     found = check_record(pending(status=deep))
     assert [v.code for v in found] == ["MH002"]
     assert "<list>" in found[0].message
-    huge = 10**5000
+    # repr() of an int is refused above the interpreter's digit limit (0 means no limit, and then the
+    # long repr is simply shortened like any other value).
+    limit = getattr(sys, "get_int_max_str_digits", lambda: 4300)()
+    huge = 10 ** (limit + 1 if limit else 5000)
     found = check_record(pending(status=huge))
     assert [v.code for v in found] == ["MH002"]
-    assert "<int>" in found[0].message
+    assert ("<int>" if limit else "...") in found[0].message
+
+
+# -- every violation names the field it is about ----------------------------------
+
+FIELD_POLICY = Policy(allowed_categories=frozenset({"a"}), disallowed_evidence_metrics=frozenset({"open_rate"}))
+FIELD_OF = {
+    "MH001": "measurement_window",
+    "MH002": "status",
+    "MH003": "confidence_tier",
+    "MH004": "sample_size",
+    "MH005": "sample_size",
+    "MH006": "sample_unit",
+    "MH007": "measured_outcome",
+    "MH008": "expected_outcome",
+    "MH009": "confidence_tier",
+    "MH010": "category",
+    "MH011": "evidence_metric",
+    "MH012": "evidence_metric",
+}
+FIELD_SAMPLES = [
+    ("MH001", pending(measurement_window="")),
+    ("MH002", pending(status="done")),
+    ("MH003", measured(confidence_tier="anecdotal")),
+    ("MH004", measured(sample_size=None)),
+    ("MH005", measured(sample_size=-1)),
+    ("MH006", measured(sample_unit="")),
+    ("MH007", measured(measured_outcome="")),
+    ("MH008", pending(expected_outcome="")),
+    ("MH009", measured(confidence_tier="pending-measurement")),
+    ("MH010", measured(category="zzz")),
+    ("MH011", measured(evidence_metric="open_rate")),
+    ("MH012", measured(evidence_metric=5)),
+]
+
+
+def test_the_field_table_covers_every_code():
+    assert set(FIELD_OF) == set(CODES) == {code for code, _ in FIELD_SAMPLES}
+
+
+@pytest.mark.parametrize("code, record", FIELD_SAMPLES, ids=[code for code, _ in FIELD_SAMPLES])
+def test_every_violation_names_its_field(code, record):
+    found = [v for v in check_record(record, policy=FIELD_POLICY) if v.code == code]
+    assert len(found) == 1
+    assert found[0].field == FIELD_OF[code]
+
+
+def test_a_violation_cannot_be_changed_after_it_is_made():
+    violation = check_record(pending(measurement_window=""))[0]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        violation.code = "MH999"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        violation.field = "status"  # type: ignore[misc]
 
 
 # -- what counts as text ---------------------------------------------------------

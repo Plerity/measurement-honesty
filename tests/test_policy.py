@@ -110,6 +110,31 @@ def test_empty_statuses_or_tiers_are_rejected():
         Policy(tiers=frozenset(), measured_tiers=frozenset())
 
 
+def test_sets_that_are_equal_are_accepted():
+    # "measured is a subset of statuses" and the like must hold at equality too.
+    same = frozenset({"a", "b"})
+    policy = Policy(statuses=same, measured_statuses=same, awaiting_statuses=frozenset())
+    assert policy.measured_statuses == policy.statuses
+    policy = Policy(statuses=same, measured_statuses=frozenset(), awaiting_statuses=same)
+    assert policy.awaiting_statuses == policy.statuses
+    tiers = frozenset({"t", "u"})
+    policy = Policy(tiers=tiers, measured_tiers=tiers)
+    assert policy.measured_tiers == policy.tiers
+
+
+@pytest.mark.parametrize("name", ["", "   ", "_", "___", " - _ - ", "-"])
+def test_a_metric_name_that_is_empty_once_normalised_is_rejected(name):
+    with pytest.raises(ValueError, match="nothing left"):
+        Policy(disallowed_evidence_metrics=frozenset({"open_rate", name}))
+
+
+def test_the_blank_name_in_the_error_is_quoted_in_at_most_60_characters():
+    with pytest.raises(ValueError) as info:
+        Policy(disallowed_evidence_metrics=frozenset({"_" * 100}))
+    # 60 characters of repr: the opening quote and 59 underscores, then the closing quote of the list item.
+    assert str(info.value).endswith(': ["\'' + "_" * 59 + '"]')
+
+
 def test_a_bare_string_is_not_a_collection():
     with pytest.raises(TypeError):
         Policy(statuses="measured")  # type: ignore[arg-type]

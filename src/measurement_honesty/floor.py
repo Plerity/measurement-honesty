@@ -119,7 +119,9 @@ def zero_is_informative(n: int, rate: float, *, alpha: float = 0.05) -> bool:
     A zero is evidence only when it is unlikely under the assumed rate, that is
     when ``P(0) = (1 - rate) ** n`` is below ``alpha``. When it is not, a zero is
     the ordinary outcome and convicts nothing. With ``rate = 1`` and ``n >= 1``
-    a zero is impossible, so it is informative.
+    a zero is impossible, so it is informative. The comparison is strict and is
+    made in floating point, so when ``P(0)`` equals ``alpha`` to within one unit
+    in the last place the answer can go either way.
 
     Raises:
         ValueError: ``n`` or ``rate`` is invalid, ``n`` is too large to be a

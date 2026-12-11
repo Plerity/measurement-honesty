@@ -328,8 +328,8 @@ def test_a_tab_on_one_side_of_the_separator_is_not_a_space():
     assert parse_citation("x — y\t(2026-01-01), live-URL") is None
 
 
-# The pattern this package shipped before the non-backtracking rewrite. The rewrite must
-# accept and split exactly the same lines.
+# The pattern this package shipped before the rewrite that made each run of spaces belong to one place.
+# The rewrite must accept and split exactly the same lines.
 _OLD_PATTERN = re.compile(
     r"(?P<claim>.+?)[ ]+(?:—|--)[ ]+(?P<source>.+)[ ]+\((?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\),[ ]*(?P<tier>[^\s,]+)"
 )
